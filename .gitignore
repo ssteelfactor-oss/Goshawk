@@ -1,0 +1,29 @@
+# Build output
+build/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.idb
+
+# Visual Studio
+.vs/
+x64/
+Debug/
+Release/
+*.user
+
+# Local corpora.
+#
+# These are the files that carry real card numbers: dumps, DLLs with
+# a PAN planted in them, hand-made test data. They must never reach
+# git -- once in history a file cannot be taken back out, and the
+# repository itself becomes cardholder data.
+#
+# The committed corpora live in test/*.recipe and hold no numbers
+# beyond the ranges the card schemes publish for testing.
+test/*.dat
+test/*.bin
+test/*.dmp
+test/*.txt
+*.dmp

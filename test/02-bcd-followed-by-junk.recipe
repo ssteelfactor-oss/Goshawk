@@ -1,0 +1,8 @@
+# Regression: a PAN packed as BCD inside a binary, followed by bytes
+# that are not BCD at all. dec_bcd used to return MALFORMED for the
+# whole region and the card vanished. The guard byte after an insert
+# is 0xFF precisely so this cannot silently stop being tested.
+name    bcd pan followed by non-bcd
+filler  bytes 8192 20260414
+insert  0x0800 bcd 4012888888881881
+expect  0x0800 bcd 16 visa 20

@@ -1,0 +1,15 @@
+# No card anywhere. A scanner that cannot report an empty result is
+# useless for the negative assertion an assessor actually needs.
+#
+# BCD is exempt from the zero ceiling on purpose: bytes 0x61..0x69
+# are the letters a..i and are valid BCD nibble pairs, so English
+# prose decodes into digit runs. That is a property of the encoding,
+# and the ceiling records its real cost instead of hiding it.
+name    prose with no card in it
+filler  prose 16384 20260701
+maxhits ascii 0
+maxhits separated 0
+maxhits utf16le 0
+maxhits utf16be 0
+maxhits ebcdic 0
+maxhits bcd 4000

@@ -1,0 +1,7 @@
+# A formatted number in prose, as it appears in a document, an email
+# or a support ticket. Grouping is the strongest non-BIN signal, so
+# the score must clear a much higher bar than the bare digits would.
+name    grouped pan in prose
+filler  prose 8192 20260610
+insert  0x0500 separated 4012888888881881
+expect  0x0500 separated 16 visa 40

@@ -1,0 +1,135 @@
+name: build
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  # ------------------------------------------------------------------
+  # Windows is the target platform, so it decides whether the project
+  # is green. Each mode is its own matrix entry: a red square next to
+  # the mode that broke says more than one red square next to a job
+  # that did four things.
+  # ------------------------------------------------------------------
+  windows:
+    name: msvc ${{ matrix.mode }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [release, analyze, corpus, asan, clang]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # vswhere rather than a hard-coded path: the runner image moves
+      # between Visual Studio versions without warning, and a pinned
+      # path breaks silently on the day it changes.
+      #
+      # vcvars64.bat and build.bat must run in the same shell, because
+      # every step gets a fresh one and the environment does not carry
+      # over. Hence one step rather than a setup step plus a build.
+      - name: build.bat ${{ matrix.mode }}
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSPATH=%%i
+          if not defined VSPATH echo Visual Studio not found & exit /b 1
+          call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          echo Target architecture: %VSCMD_ARG_TGT_ARCH%
+          call build.bat ${{ matrix.mode }}
+
+  # ------------------------------------------------------------------
+  # Linux runs no shipped code, but it runs the checks MSVC cannot.
+  # GCC's -Wconversion and -Wshadow caught real defects during
+  # development that /W4 did not, and clang's UBSan has no MSVC
+  # equivalent at all. Cheap insurance on a platform the tool will
+  # never be deployed to.
+  # ------------------------------------------------------------------
+  gcc-strict:
+    name: gcc strict warnings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: compile with every warning as an error
+        run: |
+          gcc -std=c17 \
+              -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
+              -Wstrict-prototypes -Wmissing-prototypes -Werror \
+              code/*.c -o goshawk
+
+      - name: self-test
+        run: ./goshawk --self-test all
+
+      - name: corpus
+        run: |
+          fail=0
+          for f in test/*.recipe; do
+            ./goshawk --corpus "$f" || fail=1
+          done
+          exit $fail
+
+  sanitizers:
+    name: asan + ubsan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: compile with sanitizers
+        run: |
+          clang -std=c17 -Wall -Wextra -Werror -g -O1 \
+                -fsanitize=address,undefined \
+                -fno-sanitize-recover=all \
+                code/*.c -o goshawk-san
+
+      - name: self-test
+        run: ./goshawk-san --self-test all
+
+      # The corpus exercises decode.c against buffers it did not
+      # choose, which is exactly where an out-of-bounds read would
+      # live. Running it under sanitizers is worth more than running
+      # it clean.
+      - name: corpus
+        run: |
+          fail=0
+          for f in test/*.recipe; do
+            ./goshawk-san --corpus "$f" || fail=1
+          done
+          exit $fail
+
+  # ------------------------------------------------------------------
+  # The sources are pure ASCII on purpose: cmd reads batch files by
+  # byte offset, and mixing code pages once corrupted parsing badly
+  # enough to be mistaken for a syntax error. The property is easy to
+  # lose by accident and cheap to check.
+  # ------------------------------------------------------------------
+  ascii-only:
+    name: sources are ascii
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # grep's exit code is inspected by value rather than by
+      # truthiness. 0 means it found something, 1 means it did not,
+      # and anything else means grep itself failed -- a renamed
+      # directory, say. Folding 2 into "clean" would give a check
+      # that passes for the wrong reason, which is worse than having
+      # no check at all.
+      - name: reject non-ascii bytes
+        run: |
+          set +e
+          bad=$(grep -rlP '[^\x00-\x7F]' code include test build.bat)
+          rc=$?
+          set -e
+          case $rc in
+            0) echo "non-ascii bytes in:"; echo "$bad"; exit 1 ;;
+            1) echo "all sources are ascii" ;;
+            *) echo "grep failed with $rc"; exit 1 ;;
+          esac

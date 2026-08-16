@@ -1,0 +1,18 @@
+# A PAN buried in a long field of random digits -- the hardest case
+# for a text scanner, because everything around it is also digits.
+# Guard bytes on both sides keep the run from merging with filler.
+name    ascii pan in a digit field
+filler  digits 4096 20260815
+insert  0x0400 ascii 4012888888881881
+expect  0x0400 ascii 16 visa 20
+
+# Random digits produce Luhn passes at roughly one window in ten.
+# The ceiling is what turns "found it" into "found it without
+# finding everything".
+#
+# Arithmetic behind the number: 4096 offsets, seven window lengths
+# each, one in ten passing Luhn gives about 2800. Measured 2804,
+# which is the theory landing on the nose. The ceiling is set just
+# above it -- a change that finds appreciably more than chance
+# allows is finding noise, not cards.
+maxhits ascii 3000

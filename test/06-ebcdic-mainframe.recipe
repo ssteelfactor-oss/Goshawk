@@ -1,0 +1,8 @@
+# Mainframe representation: digits at 0xF0..0xF9. Nothing else in a
+# Windows-side buffer looks like this, which makes EBCDIC the
+# quietest encoding in the set.
+name    ebcdic pan among random bytes
+filler  bytes 8192 20260320
+insert  0x0300 ebcdic 30569309025904
+expect  0x0300 ebcdic 14 diners 20
+maxhits ebcdic 30

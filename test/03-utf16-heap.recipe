@@ -1,0 +1,10 @@
+# How a PAN looks in the heap of a .NET or Java process: one digit
+# per UTF-16 code unit, zero high byte.
+name    utf16le pan among random bytes
+filler  bytes 8192 20260501
+insert  0x0600 utf16le 378282246310005
+expect  0x0600 utf16le 15 amex 25
+
+# UTF-16 needs a zero after every digit byte, which random data
+# almost never supplies. Near-silence here is the expected result.
+maxhits utf16le 5

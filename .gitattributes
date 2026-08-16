@@ -1,0 +1,31 @@
+# Line endings are pinned per file type.
+#
+# Without this git normalises on checkout and reports LF to CRLF
+# conversions on every add, which turns the push script's output into
+# noise nobody reads. Worse, a .bat file checked out with LF endings
+# can break cmd's parsing in ways that surface as invented syntax
+# errors far from the real cause.
+
+* text=auto
+
+# Sources and recipes: LF. They are read by compilers and by the
+# tool itself, both of which accept either.
+*.c        text eol=lf
+*.h        text eol=lf
+*.recipe   text eol=lf
+*.md       text eol=lf
+*.yml      text eol=lf
+
+# Anything cmd or Visual Studio parses: CRLF.
+*.bat      text eol=crlf
+*.cmd      text eol=crlf
+*.sln      text eol=crlf
+*.vcxproj  text eol=crlf
+*.filters  text eol=crlf
+
+# Never touched.
+*.dat      binary
+*.bin      binary
+*.dmp      binary
+*.exe      binary
+*.pdb      binary
