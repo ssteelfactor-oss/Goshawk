@@ -53,6 +53,16 @@
  *  into a packed field on purpose.                              */
 #define W_BCD_PAD      8
 
+/*  Framed by a BER-TLV tag whose length field matched the decode.
+ *  The largest single weight in the table, and the measurement
+ *  behind it is not subtle: blind BCD sweeping of a 112 KB binary
+ *  produces about 30,000 Luhn-passing windows, while the same bytes
+ *  under an anchor produce an expected count below one in a million.
+ *  A structure that declares "the next eight bytes are a PAN", where
+ *  those eight bytes then decode to a Luhn-valid PAN, is not
+ *  something random data does.                                   */
+#define W_TLV         35
+
 /*  Degenerate digit variety. Sixteen random digits contain about
  *  eight distinct values; four or fewer is vanishingly unlikely by
  *  chance, so it indicates a filler pattern, a test number, or a
@@ -71,6 +81,7 @@ const char *gsk_evidence_name(gsk_evidence e)
     case GSK_EV_GROUPED:    return "grouped";
     case GSK_EV_BCD_PAD:    return "bcd-pad";
     case GSK_EV_FEW_DIGITS: return "few-digits";
+    case GSK_EV_TLV:        return "tlv";
     default:                return "unknown";
     }
 }
@@ -158,6 +169,11 @@ gsk_status gsk_score(const gsk_hit *hit, gsk_score_result *out)
     if (hit->pad_f) {
         out->evidence |= GSK_EV_BCD_PAD;
         s += W_BCD_PAD;
+    }
+
+    if (hit->tag != 0) {
+        out->evidence |= GSK_EV_TLV;
+        s += W_TLV;
     }
 
     if (out->distinct <= FEW_DIGITS_MAX) {

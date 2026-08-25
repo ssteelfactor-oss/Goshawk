@@ -105,6 +105,15 @@ gsk_status gsk_scan_naive(const uint8_t *buf, size_t len,
                 hit.n          = take;
                 hit.separators = seps_in_window(&dg, enc, take);
 
+                /*  Nothing framed this hit; it was found by sweeping.
+                 *  score.c weighs that difference heavily.        */
+                hit.tag        = 0;
+
+                /*  A buffer scan has no idea where the bytes came
+                 *  from. Saying so is the honest answer.        */
+                hit.region     = GSK_REGION_UNKNOWN;
+                hit.writable   = 0;
+
                 /*  The F pad sits in the low nibble of the final
                  *  byte, so it is only part of a window that runs to
                  *  the end of the decoded run.                    */

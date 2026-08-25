@@ -105,6 +105,62 @@ jobs:
           exit $fail
 
   # ------------------------------------------------------------------
+  # A cross build, purely to shorten the loop.
+  #
+  # mem.c compiles to a stub on Linux, so the gcc and sanitizer jobs
+  # never see the Win32 half of it and three platform mistakes in one
+  # day reached the developer's machine before anything caught them:
+  # a W-suffixed call against a narrow string macro, an MSVC-only
+  # pragma, and a missing import library.
+  #
+  # This catches the first two. It does not catch the third: MinGW
+  # links advapi32 by default, so a missing #pragma comment(lib) goes
+  # unnoticed here and only the MSVC job sees it. Said plainly rather
+  # than left to be assumed -- a guard whose reach is overestimated
+  # is worse than one whose reach is known.
+  #
+  # Not a substitute for the MSVC jobs: different warnings, no
+  # /analyze, and the CRT is not the same one. It answers one
+  # question only, and answers it in seconds: does the Windows half
+  # still compile at all.
+  # ------------------------------------------------------------------
+  mingw-crosscheck:
+    name: mingw cross compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install the cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - name: compile the windows half
+        run: |
+          x86_64-w64-mingw32-gcc -std=c17 \
+              -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
+              -Wstrict-prototypes -Wmissing-prototypes -Werror \
+              code/*.c -o goshawk.exe -ladvapi32
+
+      - name: confirm it is a windows binary
+        run: file goshawk.exe | grep -q "PE32+ executable"
+
+  # ------------------------------------------------------------------
+  # A real PAN reached a public repository once, through a test
+  # function written by hand. The rule against it was already in the
+  # sources as a comment; a rule that depends on remembering it is
+  # not a rule. This job is the mechanical version.
+  # ------------------------------------------------------------------
+  card-numbers:
+    name: no unlisted card numbers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: check every number against the allowlist
+        run: bash test/check-numbers.sh
+
+  # ------------------------------------------------------------------
   # The sources are pure ASCII on purpose: cmd reads batch files by
   # byte offset, and mixing code pages once corrupted parsing badly
   # enough to be mistaken for a syntax error. The property is easy to

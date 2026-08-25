@@ -10,7 +10,7 @@
  *  scanner exists yet. It carries no logic of its own.
  *
  *  Usage:
- *      goshawk --self-test [luhn|decode|bin|score|scan|all]
+ *      goshawk --self-test [luhn|decode|bin|score|scan|tlv|mem|arb|redact|all]
  *      goshawk --luhn 4111111111111111
  *      goshawk --decode-hex 41111111111111 [--enc bcd] [--offset N]
  *      goshawk --decode-file dump.bin [--enc ascii] [--offset N] [--span N]
@@ -54,6 +54,8 @@
 #define EX_USAGE    64    /* bad arguments -- the caller's mistake   */
 #define EX_DATAERR  65    /* input could not be read or parsed       */
 #define EX_SOFTWARE 70    /* internal error -- this tool's mistake   */
+#define EX_ACCESS   77    /* the OS refused; not the caller's fault  */
+#define EX_UNSUPPORTED 69 /* asked for something this platform lacks */
 
 /* ------------------------------------------------------------------ */
 /*  test harness                                                       */
@@ -605,6 +607,7 @@ static gsk_hit hit_of(const char *num, gsk_encoding enc, uint8_t seps)
     uint8_t i = 0;
 
     h.offset = 0; h.enc = enc; h.separators = seps; h.pad_f = 0;
+    h.region = GSK_REGION_UNKNOWN; h.writable = 0; h.tag = 0;
     h.n = to_digits(num, h.d);
     h.span = h.n;
     for (i = h.n; i < GSK_MAX_PAN_DIGITS; i++) h.d[i] = 0;
@@ -681,6 +684,8 @@ typedef struct {
     uint64_t first_offset;
     uint8_t  first_n;
     uint32_t first_span;
+    uint8_t  first_region;
+    uint8_t  first_writable;
     unsigned longest;
 } scan_tally;
 
@@ -689,9 +694,11 @@ static void tally_cb(const gsk_hit *hit, void *ctx)
     scan_tally *t = (scan_tally *)ctx;
 
     if (t->count == 0) {
-        t->first_offset = hit->offset;
-        t->first_n      = hit->n;
-        t->first_span   = hit->span;
+        t->first_offset   = hit->offset;
+        t->first_n        = hit->n;
+        t->first_span     = hit->span;
+        t->first_region   = hit->region;
+        t->first_writable = hit->writable;
     }
     if (hit->n > t->longest) t->longest = hit->n;
     t->count++;
@@ -701,6 +708,7 @@ static void tally_clear(scan_tally *t)
 {
     t->count = 0; t->first_offset = 0; t->first_n = 0;
     t->first_span = 0; t->longest = 0;
+    t->first_region = 0; t->first_writable = 0;
 }
 
 static void test_scan(void)
@@ -801,6 +809,171 @@ static void test_scan(void)
     check(t.count == 0, "scan: zero length yields nothing");
 }
 
+
+/* ------------------------------------------------------------------ */
+/*  tests: tlv.c                                                       */
+/* ------------------------------------------------------------------ */
+
+static void test_tlv(void)
+{
+    scan_tally t;
+    gsk_status st;
+
+    /*  5A 08 <8 bytes of packed BCD> -- a complete EMV PAN frame.
+     *  4012888888881881 is a published Visa test number.          */
+    const uint8_t pan5a[16] = {
+        0xFF, 0x5A, 0x08,
+        0x40,0x12,0x88,0x88,0x88,0x88,0x18,0x81,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+    };
+    /*  Same bytes with the length claiming seven, so the decode
+     *  cannot consume the value exactly.                          */
+    const uint8_t badlen[16] = {
+        0xFF, 0x5A, 0x07,
+        0x40,0x12,0x88,0x88,0x88,0x88,0x18,0x81,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+    };
+    /*  Tag 57: PAN, then 0xD, then an expiry. The decode must stop
+     *  at the separator and leave bytes unconsumed.               */
+    const uint8_t track2[16] = {
+        0xFF, 0x57, 0x0B,
+        0x40,0x12,0x88,0x88,0x88,0x88,0x18,0x81,
+        0xD2,0x51,0x21,0xFF
+    };
+    /*  The same PAN with no frame at all: the anchored scanner must
+     *  find nothing, however valid the digits are.                */
+    const uint8_t bare[12] = {
+        0xFF, 0xFF, 0xFF,
+        0x40,0x12,0x88,0x88,0x88,0x88,0x18,0x81,
+        0xFF
+    };
+
+    section("tlv");
+
+    tally_clear(&t);
+    st = gsk_tlv_scan(pan5a, sizeof pan5a, tally_cb, &t);
+    check_st(st, GSK_OK, "tlv: 5A frame ok");
+    check(t.count == 1, "tlv: exactly one hit");
+    check(t.first_offset == 3, "tlv: offset is the value, not the tag");
+    check(t.first_n == 16, "tlv: 16 digits");
+    check(t.first_span == 8, "tlv: span is 8 bytes");
+
+    tally_clear(&t);
+    st = gsk_tlv_scan(badlen, sizeof badlen, tally_cb, &t);
+    check_st(st, GSK_OK, "tlv: short length ok");
+    check(t.count == 0, "tlv: 5A rejected when decode misses the length");
+
+    tally_clear(&t);
+    st = gsk_tlv_scan(track2, sizeof track2, tally_cb, &t);
+    check_st(st, GSK_OK, "tlv: 57 frame ok");
+    check(t.count == 1, "tlv: track2 found");
+    check(t.first_n == 16, "tlv: track2 stops at the D separator");
+
+    /*  The point of the module in one assertion: the same digits,
+     *  unframed, produce nothing. Blind sweeping would find them,
+     *  along with thousands of things that are not cards.        */
+    tally_clear(&t);
+    st = gsk_tlv_scan(bare, sizeof bare, tally_cb, &t);
+    check_st(st, GSK_OK, "tlv: unframed ok");
+    check(t.count == 0, "tlv: unframed digits are not a hit");
+
+    /*  And the contrast, measured rather than asserted. */
+    tally_clear(&t);
+    st = gsk_scan_naive(bare, sizeof bare, GSK_ENC_BCD, tally_cb, &t);
+    check_st(st, GSK_OK, "tlv: naive on the same bytes ok");
+    check(t.count > 0, "tlv: naive does find the unframed digits");
+
+    check_st(gsk_tlv_scan(NULL, 10, tally_cb, &t), GSK_E_INVALID_ARG,
+             "tlv: null buffer rejected");
+    check_st(gsk_tlv_scan(pan5a, 10, NULL, &t), GSK_E_INVALID_ARG,
+             "tlv: null callback rejected");
+    check_st(gsk_tlv_scan(pan5a, 0, tally_cb, &t), GSK_OK,
+             "tlv: zero length is not an error");
+
+    check(gsk_tlv_tag_name(0x005Au) != NULL, "tlv: 5A named");
+    check(gsk_tlv_tag_name(0x0057u) != NULL, "tlv: 57 named");
+    check(gsk_tlv_tag_name(0x1234u) == NULL, "tlv: unknown tag unnamed");
+}
+
+
+/* ------------------------------------------------------------------ */
+/*  tests: mem.c chunk seams                                           */
+/* ------------------------------------------------------------------ */
+
+/*  Only the seam logic is tested here: reading another process needs
+ *  a process, but the rule for which hits at a chunk boundary are
+ *  duplicates is pure arithmetic, and it is the one place in the
+ *  module where being wrong is silent.                            */
+static void test_mem(void)
+{
+    scan_tally   t;
+    gsk_mem_emit e;
+    gsk_hit      h;
+
+    section("mem");
+
+    h.enc = GSK_ENC_ASCII; h.n = 16; h.span = 16;
+    h.separators = 0; h.pad_f = 0; h.tag = 0;
+    h.region = GSK_REGION_PRIVATE; h.writable = 1;
+    memset(h.d, 0, sizeof h.d);
+
+    /*  First chunk: nothing was seen before, so everything passes and
+     *  the offset becomes an address in the target.               */
+    tally_clear(&t);
+    e.cb = tally_cb; e.ctx = &t;
+    e.base_va = 0x7FF000000000ull; e.prev_end = 0; e.emitted = 0;
+    h.offset = 0x100;
+    gsk_mem_emit_hit(&h, &e);
+    check(t.count == 1, "mem: first chunk emits");
+    check(t.first_offset == 0x7FF000000100ull,
+          "mem: offset rebased to the target address");
+
+    /*  Second chunk starts inside the previous one. A hit that ended
+     *  before the old boundary was already reported.              */
+    tally_clear(&t);
+    e.cb = tally_cb; e.ctx = &t;
+    e.base_va = 0x7FF000001000ull;
+    e.prev_end = 0x7FF000001100ull;   /* previous chunk ended here */
+    e.emitted = 0;
+
+    h.offset = 0x10;                  /* 0x1010..0x1020, inside prev */
+    gsk_mem_emit_hit(&h, &e);
+    check(t.count == 0, "mem: hit contained in the previous chunk dropped");
+
+    /*  ...but a hit crossing the old boundary is exactly what the
+     *  overlap exists for and must survive.                       */
+    h.offset = 0xF8;                  /* 0x10F8..0x1108, crosses 0x1100 */
+    gsk_mem_emit_hit(&h, &e);
+    check(t.count == 1, "mem: hit crossing the seam survives");
+    check(t.first_offset == 0x7FF0000010F8ull, "mem: crossing hit rebased");
+
+    /*  A hit ending exactly on the boundary was fully visible before. */
+    tally_clear(&t);
+    e.cb = tally_cb; e.ctx = &t; e.emitted = 0;
+    h.offset = 0xF0;                  /* 0x10F0..0x1100 */
+    gsk_mem_emit_hit(&h, &e);
+    check(t.count == 0, "mem: hit ending on the seam dropped");
+
+    /*  Provenance is attached by the wrapper, not by the scanner:
+     *  only this layer holds both the bytes and the region they came
+     *  from.                                                     */
+    tally_clear(&t);
+    e.cb = tally_cb; e.ctx = &t;
+    e.base_va = 0x1000; e.prev_end = 0; e.emitted = 0;
+    e.region = (uint8_t)GSK_REGION_IMAGE; e.writable = 0;
+    h.offset = 0; h.region = GSK_REGION_UNKNOWN; h.writable = 1;
+    gsk_mem_emit_hit(&h, &e);
+    check(t.count == 1, "mem: provenance case emits");
+    check(t.first_region == GSK_REGION_IMAGE,
+          "mem: region comes from the wrapper, not the scanner");
+    check(t.first_writable == 0, "mem: writability comes with it");
+
+    /* argument checks */
+    gsk_mem_emit_hit(NULL, &e);
+    gsk_mem_emit_hit(&h, NULL);
+    check(1, "mem: null arguments do not crash");
+}
+
 /* ------------------------------------------------------------------ */
 /*  manual probe                                                       */
 /* ------------------------------------------------------------------ */
@@ -812,6 +985,8 @@ static void test_scan(void)
 #define PROBE_MAX_FILE  (64u * 1024u * 1024u)
 
 static int g_show_digits;   /* --unsafe-show */
+static unsigned g_ndjson;
+static unsigned g_redact_strict;
 
 static const struct {
     const char  *name;
@@ -1033,6 +1208,8 @@ typedef struct {
     unsigned limit;
     unsigned suppressed;
     unsigned bin_only;
+    unsigned ndjson;
+    unsigned redact_strict;
     unsigned min_score;
     unsigned best;        /* keep only the top window per offset+enc */
     uint64_t base;        /* added to reported offsets under --offset */
@@ -1049,7 +1226,7 @@ static void print_evidence(uint32_t ev)
     static const gsk_evidence all[] = {
         GSK_EV_BIN, GSK_EV_BIN_BADLEN, GSK_EV_PUBLISHED,
         GSK_EV_LEN_COMMON, GSK_EV_GROUPED, GSK_EV_BCD_PAD,
-        GSK_EV_FEW_DIGITS
+        GSK_EV_FEW_DIGITS, GSK_EV_TLV
     };
     size_t i;
     int    first = 1;
@@ -1060,6 +1237,18 @@ static void print_evidence(uint32_t ev)
         first = 0;
     }
     if (first) fputs("-", stdout);
+}
+
+static void render_ndjson(const gsk_hit *hit, uint64_t base,
+                          unsigned strict)
+{
+    gsk_hit     h = *hit;
+    gsk_finding f;
+
+    h.offset = hit->offset + base;
+    if (gsk_redact(&h, strict ? GSK_REDACT_STRICT : 0u, &f) != GSK_OK)
+        return;
+    (void)gsk_ndjson_finding(stdout, &f);
 }
 
 static void render_hit(const gsk_hit *hit, uint64_t base)
@@ -1097,6 +1286,14 @@ static void render_hit(const gsk_hit *hit, uint64_t base)
            gsk_encoding_name(hit->enc),
            (unsigned)hit->n, (unsigned)hit->span,
            gsk_brand_name(bin.brand), mark, (int)sc.score);
+    if (hit->region != GSK_REGION_UNKNOWN)
+        printf("[%s%s] ", gsk_region_name(hit->region),
+               hit->writable ? " rw" : " ro");
+
+    if (hit->tag != 0) {
+        const char *tn = gsk_tlv_tag_name(hit->tag);
+        printf("[%s] ", tn ? tn : "tlv");
+    }
     print_digits(&dg);
     fputs("  ", stdout);
     print_evidence(sc.evidence);
@@ -1140,7 +1337,8 @@ static void print_hit(const gsk_hit *hit, void *ctx)
     }
 
     if (pc->limit != 0 && pc->count > pc->limit) { pc->suppressed++; return; }
-    render_hit(hit, pc->base);
+    if (pc->ndjson) render_ndjson(hit, pc->base, pc->redact_strict);
+    else            render_hit(hit, pc->base);
 }
 
 /*  Arbitration between overlapping windows.
@@ -1155,37 +1353,67 @@ static void print_hit(const gsk_hit *hit, void *ctx)
  *  in bytes; that needs interval reasoning and is a separate
  *  problem. Stating the limit is better than implying it is solved.
  */
+/*  Is this hit superseded by another in the set?
+ *
+ *  Split out from arbitrate so it can be tested: the rule decides
+ *  what a user sees, and a rule that can only be observed through
+ *  printed output is a rule nobody checks.                       */
+static int hit_beaten(const gsk_hit *keep, size_t n, size_t self)
+{
+    const gsk_hit *a = &keep[self];
+    int16_t        sa = hit_score(a);
+    size_t         j;
+
+    for (j = 0; j < n; j++) {
+        const gsk_hit *b = &keep[j];
+        int16_t        sb;
+
+        if (j == self) continue;
+        if (b->offset != a->offset) continue;
+
+        sb = hit_score(b);
+
+        if (b->enc == a->enc) {
+            /*  Same run seen at different lengths: a PAN and its own
+             *  prefix. The longer, better-scoring one wins.       */
+            if (sb > sa)                      return 1;
+            if (sb == sa && b->n > a->n)      return 1;
+            continue;
+        }
+
+        /*  Different decoders, identical result. SEPARATED with no
+         *  separators is ASCII read by another routine, not a second
+         *  piece of evidence -- same bytes, same span, same digits.
+         *  The lower encoding value wins so the choice is
+         *  deterministic rather than dependent on arrival order. */
+        if (b->span == a->span && b->n == a->n &&
+            memcmp(b->d, a->d, a->n) == 0) {
+            if (sb > sa) return 1;
+            if (sb == sa && (unsigned)b->enc < (unsigned)a->enc) return 1;
+        }
+    }
+    return 0;
+}
+
 static void arbitrate(scan_print_ctx *pc)
 {
-    size_t i, j;
+    size_t i;
 
     for (i = 0; i < pc->nkeep; i++) {
         const gsk_hit *a = &pc->keep[i];
-        int16_t        sa = hit_score(a);
-        int            beaten = 0;
-
-        for (j = 0; j < pc->nkeep && !beaten; j++) {
-            const gsk_hit *b = &pc->keep[j];
-            int16_t        sb;
-
-            if (i == j) continue;
-            if (b->offset != a->offset || b->enc != a->enc) continue;
-
-            sb = hit_score(b);
-            if (sb > sa)                    beaten = 1;
-            else if (sb == sa && b->n > a->n) beaten = 1;
-        }
-        if (beaten) continue;
+        if (hit_beaten(pc->keep, pc->nkeep, i)) continue;
 
         if (pc->limit != 0 && pc->shown >= pc->limit) { pc->suppressed++; continue; }
         pc->shown++;
-        render_hit(a, pc->base);
+        if (pc->ndjson) render_ndjson(a, pc->base, pc->redact_strict);
+        else            render_hit(a, pc->base);
     }
 }
 
 static int scan_buffer(const uint8_t *buf, size_t len, const char *enc_name,
                        unsigned limit, unsigned bin_only, unsigned min_score,
-                       unsigned best, uint64_t offset, uint32_t span)
+                       unsigned best, unsigned tlv,
+                       uint64_t offset, uint32_t span)
 {
     scan_print_ctx pc = { 0 };
     gsk_status     st = GSK_OK;
@@ -1217,14 +1445,21 @@ static int scan_buffer(const uint8_t *buf, size_t len, const char *enc_name,
 
     pc.count = 0; pc.known = 0; pc.limit = limit; pc.suppressed = 0;
     pc.bin_only = bin_only; pc.base = offset;
+    pc.ndjson = g_ndjson; pc.redact_strict = g_redact_strict;
     pc.min_score = min_score; pc.best = best; pc.shown = 0;
     pc.keep = NULL; pc.nkeep = 0; pc.cap = 0;
 
-    printf("scanning %llu bytes from 0x%llx, encodings: %s\n",
+    if (!g_ndjson)
+    printf("scanning %llu bytes from 0x%llx, %s\n",
            (unsigned long long)len, (unsigned long long)offset,
-           enc_name ? enc_name : "all");
+           tlv ? "anchored on BER-TLV tags"
+               : (enc_name ? enc_name : "all encodings"));
 
-    st = gsk_scan_naive(buf, len, mask, print_hit, &pc);
+    /*  Anchored and blind are alternatives, not layers. Running one
+     *  or the other on the same bytes is what makes the difference
+     *  between them measurable.                                   */
+    st = tlv ? gsk_tlv_scan(buf, len, print_hit, &pc)
+             : gsk_scan_naive(buf, len, mask, print_hit, &pc);
     if (st != GSK_OK) {
         free(pc.keep);
         fprintf(stderr, "scan failed: %s\n", gsk_strerror(st));
@@ -1234,13 +1469,256 @@ static int scan_buffer(const uint8_t *buf, size_t len, const char *enc_name,
     if (pc.best) arbitrate(&pc);
     free(pc.keep);
 
-    printf("%u hit(s), %u with a known brand and length\n",
-           pc.count, pc.known);
-    if (pc.suppressed) printf("%u not shown (--limit)\n", pc.suppressed);
+    if (g_ndjson) {
+        (void)gsk_ndjson_summary(stdout, "buffer",
+                                 (uint64_t)pc.count, (uint64_t)pc.shown);
+    } else {
+        printf("%u hit(s), %u with a known brand and length\n",
+               pc.count, pc.known);
+        if (pc.suppressed) printf("%u not shown (--limit)\n", pc.suppressed);
+    }
 
     /*  Overlapping windows are expected, not a defect: this scanner
      *  applies no selection policy. See scan_naive.c.            */
     return EX_OK;
+}
+
+
+/*  Coverage is printed whether or not anything was found, and with
+ *  the same prominence. A report that says only "0 hits" invites a
+ *  conclusion the scan did not support.                          */
+static void print_coverage(const gsk_coverage *c)
+{
+    printf("\ncoverage\n");
+    printf("  process opened        %s\n", c->process_opened ? "yes" : "no");
+    printf("  SeDebugPrivilege      %s\n",
+           c->debug_privilege ? "held" : "not held");
+    printf("  bytes scanned         %llu in %u regions\n",
+           (unsigned long long)c->bytes_scanned,
+           (unsigned)c->regions_scanned);
+    printf("  skipped, image        %llu\n",
+           (unsigned long long)c->bytes_skipped_image);
+    printf("  skipped, mapped       %llu\n",
+           (unsigned long long)c->bytes_skipped_mapped);
+    printf("  skipped, guarded      %llu\n",
+           (unsigned long long)c->bytes_skipped_guarded);
+    printf("  refused on read       %llu in %u regions\n",
+           (unsigned long long)c->bytes_failed_read,
+           (unsigned)c->regions_failed);
+
+    if (c->bytes_failed_read != 0 || !c->debug_privilege)
+        printf("  NOTE: the scan did not reach everything. A negative\n"
+               "        result covers only the bytes counted above.\n");
+}
+
+static int scan_pid(uint32_t pid, const char *enc_name, unsigned limit,
+                    unsigned bin_only, unsigned min_score, unsigned best,
+                    unsigned tlv, unsigned memflags)
+{
+    scan_print_ctx pc;
+    gsk_coverage   cov;
+    gsk_status     st;
+    unsigned       mask = 0, flags = memflags;
+    size_t         i;
+
+    for (i = 0; i < K_ENCS; i++)
+        if (enc_name == NULL || strcmp(enc_name, k_encs[i].name) == 0)
+            mask |= (unsigned)k_encs[i].enc;
+
+    if (mask == 0) {
+        fprintf(stderr, "unknown encoding: %s\n", enc_name);
+        return EX_USAGE;
+    }
+
+    /*  BCD is left out unless asked for by name. Sweeping it blindly
+     *  over a live heap has the same problem it has everywhere else,
+     *  and here the volume is far larger.                         */
+    if (enc_name == NULL) mask &= ~(unsigned)GSK_ENC_BCD;
+
+    if (tlv) flags |= GSK_MEM_ANCHORED;
+
+    pc.count = 0; pc.known = 0; pc.limit = limit; pc.suppressed = 0;
+    pc.bin_only = bin_only; pc.base = 0;
+    pc.ndjson = g_ndjson; pc.redact_strict = g_redact_strict;
+    pc.min_score = min_score; pc.best = best; pc.shown = 0;
+    pc.keep = NULL; pc.nkeep = 0; pc.cap = 0;
+
+    if (!g_ndjson)
+    printf("scanning pid %u, %s\n", (unsigned)pid,
+           tlv ? "anchored on BER-TLV tags"
+               : (enc_name ? enc_name : "text encodings"));
+
+    st = gsk_mem_scan_pid(pid, mask, flags, print_hit, &pc, &cov);
+
+    if (st == GSK_E_UNSUPPORTED) {
+        fprintf(stderr, "reading process memory is implemented on "
+                        "Windows only\n");
+        free(pc.keep);
+        return EX_UNSUPPORTED;
+    }
+    if (st == GSK_E_ACCESS) {
+        fprintf(stderr, "cannot open pid %u: access refused or no such "
+                        "process\n", (unsigned)pid);
+        if (!cov.debug_privilege)
+            fprintf(stderr, "SeDebugPrivilege was not obtained; try an "
+                            "elevated prompt\n");
+        free(pc.keep);
+        return EX_ACCESS;
+    }
+    if (st != GSK_OK) {
+        fprintf(stderr, "scan failed: %s\n", gsk_strerror(st));
+        free(pc.keep);
+        return EX_SOFTWARE;
+    }
+
+    if (pc.best) arbitrate(&pc);
+    free(pc.keep);
+
+    if (g_ndjson) {
+        (void)gsk_ndjson_coverage(stdout, pid, &cov);
+        (void)gsk_ndjson_summary(stdout, "process",
+                                 (uint64_t)pc.count, (uint64_t)pc.shown);
+    } else {
+        printf("%u hit(s), %u with a known brand and length\n",
+               pc.count, pc.known);
+        if (pc.suppressed) printf("%u not shown (--limit)\n", pc.suppressed);
+        print_coverage(&cov);
+    }
+    return EX_OK;
+}
+
+
+
+/* ------------------------------------------------------------------ */
+/*  tests: redact.c                                                    */
+/* ------------------------------------------------------------------ */
+
+static void test_redact(void)
+{
+    gsk_hit     a, b;
+    gsk_finding fa, fb, fc;
+    uint8_t     d[GSK_MAX_PAN_DIGITS];
+    char        keep[17];
+
+    section("redact");
+
+    check(gsk_redact_selftest() == 1,
+          "redact: siphash matches its reference vectors");
+
+    (void)to_digits("4012888888881881", d);
+    a.offset = 0x1000; a.span = 16; a.enc = GSK_ENC_ASCII;
+    a.n = 16; a.separators = 0; a.pad_f = 0; a.tag = 0;
+    a.region = GSK_REGION_PRIVATE; a.writable = 1;
+    memcpy(a.d, d, sizeof d);
+
+    check(gsk_redact(&a, 0, &fa) == GSK_OK, "redact: ok");
+    check(strcmp(fa.first6, "401288") == 0, "redact: first6");
+    check(strcmp(fa.last4, "1881") == 0, "redact: last4");
+    check(fa.n == 16, "redact: length preserved");
+    check(fa.brand == GSK_BRAND_VISA, "redact: brand preserved");
+    check(fa.offset == 0x1000 && fa.span == 16, "redact: locator preserved");
+    check(strlen(fa.digest) == 16, "redact: digest is 16 hex chars");
+
+    /*  The same number found twice must correlate, whatever the
+     *  encoding or location -- that is the only reason the digest
+     *  exists.                                                    */
+    b = a;
+    b.offset = 0x9999; b.enc = GSK_ENC_UTF16LE; b.span = 32;
+    check(gsk_redact(&b, 0, &fb) == GSK_OK, "redact: second ok");
+    check(strcmp(fa.digest, fb.digest) == 0,
+          "redact: same digits give the same digest");
+
+    /*  A different number must not. */
+    (void)to_digits("4111111111111111", b.d);
+    check(gsk_redact(&b, 0, &fc) == GSK_OK, "redact: third ok");
+    check(strcmp(fa.digest, fc.digest) != 0,
+          "redact: different digits give a different digest");
+
+    /*  Strict output carries no leading digits at all. On a 13-digit
+     *  PAN first6 and last4 leave about a hundred candidates once
+     *  Luhn is applied, which is why the option exists.          */
+    check(gsk_redact(&a, GSK_REDACT_STRICT, &fb) == GSK_OK,
+          "redact: strict ok");
+    check(fb.first6[0] == '\0', "redact: strict drops first6");
+    check(strcmp(fb.last4, "1881") == 0, "redact: strict keeps last4");
+
+    /*  A new key must produce new digests, or the key is not
+     *  ephemeral and the output outlives the run.               */
+    /*  Copied one short and terminated explicitly. gsk_redact always
+     *  writes a terminator, but /analyze cannot see across the call
+     *  and is right not to assume it: the day the digest width
+     *  changes, this is where it would silently overrun.       */
+    memcpy(keep, fa.digest, sizeof keep - 1u);
+    keep[sizeof keep - 1u] = '\0';
+    check(gsk_redact_init() == GSK_OK, "redact: rekey ok");
+    check(gsk_redact(&a, 0, &fb) == GSK_OK, "redact: after rekey ok");
+    check(strcmp(keep, fb.digest) != 0,
+          "redact: a new key changes the digest");
+
+    /*  Without a key there is no safe output, so there is none. */
+    gsk_redact_wipe();
+    check(gsk_redact(&a, 0, &fb) == GSK_E_ACCESS,
+          "redact: refuses without a key");
+    check(gsk_redact_init() == GSK_OK, "redact: reinit for later tests");
+
+    check(gsk_redact(NULL, 0, &fa) == GSK_E_INVALID_ARG, "redact: null hit");
+    check(gsk_redact(&a, 0, NULL) == GSK_E_INVALID_ARG, "redact: null out");
+    a.n = 5;
+    check(gsk_redact(&a, 0, &fa) == GSK_E_INVALID_ARG, "redact: short n");
+}
+
+/* ------------------------------------------------------------------ */
+/*  tests: window arbitration                                          */
+/* ------------------------------------------------------------------ */
+
+static void test_arbitrate(void)
+{
+    gsk_hit set[3];
+    uint8_t d[GSK_MAX_PAN_DIGITS];
+    int     i;
+
+    section("arbitrate");
+
+    (void)to_digits("4012888888881881", d);
+
+    /*  Same offset, same encoding, one window a prefix of the other.
+     *  The shorter loses; the longer stays.                       */
+    for (i = 0; i < 2; i++) {
+        set[i].offset = 0x1000; set[i].enc = GSK_ENC_ASCII;
+        set[i].separators = 0; set[i].pad_f = 0; set[i].tag = 0;
+        set[i].region = GSK_REGION_UNKNOWN; set[i].writable = 0;
+        memcpy(set[i].d, d, sizeof d);
+    }
+    set[0].n = 16; set[0].span = 16;
+    set[1].n = 13; set[1].span = 13;
+
+    check(hit_beaten(set, 2, 1) == 1, "arb: shorter prefix loses");
+    check(hit_beaten(set, 2, 0) == 0, "arb: longer window stays");
+
+    /*  Same offset, same span, same digits, different decoders.
+     *  SEPARATED with no separators is ASCII by another name, so one
+     *  of the two must go -- and always the same one, or two runs of
+     *  the tool would disagree.                                   */
+    set[1].enc = GSK_ENC_SEPARATED;
+    set[1].n = 16; set[1].span = 16;
+
+    check(hit_beaten(set, 2, 1) == 1, "arb: separated duplicate of ascii loses");
+    check(hit_beaten(set, 2, 0) == 0, "arb: ascii kept");
+
+    /*  A genuinely formatted number is not a duplicate: the same
+     *  digits, but a wider span and real separators. Both survive
+     *  because they are different evidence about different bytes. */
+    set[1].span = 19; set[1].separators = 3;
+    check(hit_beaten(set, 2, 1) == 0, "arb: formatted number is not a duplicate");
+    check(hit_beaten(set, 2, 0) == 0, "arb: plain number kept alongside");
+
+    /*  Different offsets never arbitrate against each other. */
+    set[1].offset = 0x1002; set[1].span = 16; set[1].separators = 0;
+    check(hit_beaten(set, 2, 0) == 0, "arb: other offset does not beat");
+    check(hit_beaten(set, 2, 1) == 0, "arb: neither does the reverse");
+
+    /* A lone hit is never beaten. */
+    check(hit_beaten(set, 1, 0) == 0, "arb: single hit survives");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1255,6 +1733,7 @@ typedef enum {
     M_FILE,
     M_SCAN_HEX,
     M_SCAN_FILE,
+    M_SCAN_PID,
     M_CORPUS
 } probe_mode;
 
@@ -1263,12 +1742,13 @@ static void usage(void)
     fprintf(stderr,
         "goshawk " GSK_VERSION_STR "\n"
         "\n"
-        "  --self-test [luhn|decode|bin|score|scan|all]  run the built-in tests\n"
+        "  --self-test [luhn|decode|bin|score|scan|tlv|mem|arb|redact|all]  run the built-in tests\n"
         "  --luhn <digits>                check Luhn by hand\n"
         "  --decode-hex <hex>             decode a hex string\n"
         "  --decode-file <path>           decode a file\n"
         "  --scan-hex <hex>               scan a hex string for numbers\n"
         "  --scan-file <path>             scan a file for numbers\n"
+        "  --scan-pid <pid>               scan a live process (Windows)\n"
         "  --corpus <recipe>              build and check a corpus recipe\n"
         "\n"
         "  --enc <encoding>    ascii|separated|utf16le|utf16be|bcd|ebcdic\n"
@@ -1279,6 +1759,11 @@ static void usage(void)
         "  --bin-only          print only hits with a known brand\n"
         "  --min-score <0-100> print only hits scoring at least N\n"
         "  --best              among windows at one offset, keep the top\n"
+        "  --tlv               anchor on BER-TLV tags instead of sweeping\n"
+        "  --include-image     also read mapped executables (noisy)\n"
+        "  --include-mapped    also read file mappings\n"
+        "  --ndjson            emit redacted findings as NDJSON\n"
+        "  --redact-strict     drop first6 as well, leaving last4 only\n"
         "  --unsafe-show       print digit runs in full (masked to\n"
         "                      first6/last4 by default)\n"
         "  --verbose           print passing checks too\n"
@@ -1325,8 +1810,11 @@ int main(int argc, char **argv)
     uint64_t    offset = 0;
     uint64_t    spanv  = 0;
     uint64_t    limitv = 0;
+    uint64_t    pidv   = 0;
     unsigned    bin_only = 0;
     unsigned    best = 0;
+    unsigned    tlv = 0;
+    unsigned    memflags = 0;
     uint64_t    minsc = 0;
     uint8_t    *buf    = NULL;
     size_t      len    = 0;
@@ -1364,6 +1852,14 @@ int main(int argc, char **argv)
                 fprintf(stderr, "bad --limit value: %s\n", argv[i]);
                 return EX_USAGE;
             }
+        } else if (strcmp(argv[i], "--scan-pid") == 0) {
+            ONE_MODE(); NEED_VALUE("--scan-pid");
+            if (!parse_u64(argv[++i], &pidv) || pidv > 0xFFFFFFFFull) {
+                fprintf(stderr, "bad --scan-pid value: %s\n", argv[i]);
+                return EX_USAGE;
+            }
+            mode = M_SCAN_PID;
+
         } else if (strcmp(argv[i], "--corpus") == 0) {
             ONE_MODE(); NEED_VALUE("--corpus");
             mode = M_CORPUS; arg = argv[++i];
@@ -1390,12 +1886,27 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--best") == 0) {
             best = 1;
 
+        } else if (strcmp(argv[i], "--tlv") == 0) {
+            tlv = 1;
+
+        } else if (strcmp(argv[i], "--include-image") == 0) {
+            memflags |= GSK_MEM_INCLUDE_IMAGE;
+
+        } else if (strcmp(argv[i], "--include-mapped") == 0) {
+            memflags |= GSK_MEM_INCLUDE_MAPPED;
+
         } else if (strcmp(argv[i], "--min-score") == 0) {
             NEED_VALUE("--min-score");
             if (!parse_u64(argv[++i], &minsc) || minsc > 100u) {
                 fprintf(stderr, "bad --min-score value: %s\n", argv[i]);
                 return EX_USAGE;
             }
+
+        } else if (strcmp(argv[i], "--ndjson") == 0) {
+            g_ndjson = 1;
+
+        } else if (strcmp(argv[i], "--redact-strict") == 0) {
+            g_redact_strict = 1;
 
         } else if (strcmp(argv[i], "--unsafe-show") == 0) {
             g_show_digits = 1;
@@ -1416,13 +1927,22 @@ int main(int argc, char **argv)
 
     if (mode == M_NONE) { usage(); return EX_USAGE; }
 
+    /*  The per-run key exists only while the process does. Set up
+     *  before any scan and wiped on every exit path below.       */
+    if (gsk_redact_init() != GSK_OK) {
+        fprintf(stderr, "cannot obtain randomness for the redaction key\n");
+        return EX_SOFTWARE;
+    }
+
     if (g_show_digits)
         fprintf(stderr,
                 "warning: --unsafe-show prints full digit runs to stdout\n");
 
     switch (mode) {
     case M_LUHN:
-        return probe_luhn(arg);
+        rc = probe_luhn(arg);
+        gsk_redact_wipe();
+        return rc;
 
     case M_HEX:
         buf = hex_to_bytes(arg, &len);
@@ -1433,6 +1953,7 @@ int main(int argc, char **argv)
         }
         rc = probe_buffer(buf, len, enc, offset, (uint32_t)spanv);
         free(buf);
+        gsk_redact_wipe();
         return rc;
 
     case M_FILE:
@@ -1450,7 +1971,7 @@ int main(int argc, char **argv)
             return EX_DATAERR;
         }
         rc = scan_buffer(buf, len, enc, (unsigned)limitv, bin_only,
-                         (unsigned)minsc, best, offset, (uint32_t)spanv);
+                         (unsigned)minsc, best, tlv, offset, (uint32_t)spanv);
         free(buf);
         return rc;
 
@@ -1458,9 +1979,13 @@ int main(int argc, char **argv)
         buf = read_file(arg, &len);
         if (buf == NULL) return EX_DATAERR;
         rc = scan_buffer(buf, len, enc, (unsigned)limitv, bin_only,
-                         (unsigned)minsc, best, offset, (uint32_t)spanv);
+                         (unsigned)minsc, best, tlv, offset, (uint32_t)spanv);
         free(buf);
         return rc;
+
+    case M_SCAN_PID:
+        return scan_pid((uint32_t)pidv, enc, (unsigned)limitv, bin_only,
+                        (unsigned)minsc, best, tlv, memflags);
 
     case M_CORPUS: {
         gsk_corpus_stats cs;
@@ -1484,11 +2009,18 @@ int main(int argc, char **argv)
     else if (strcmp(which, "bin") == 0)    test_bin();
     else if (strcmp(which, "score") == 0)  test_score();
     else if (strcmp(which, "scan") == 0)   test_scan();
+    else if (strcmp(which, "tlv") == 0)    test_tlv();
+    else if (strcmp(which, "mem") == 0)    test_mem();
+    else if (strcmp(which, "arb") == 0)    test_arbitrate();
+    else if (strcmp(which, "redact") == 0) test_redact();
     else if (strcmp(which, "all") == 0)  { test_luhn(); test_decode();
                                            test_bin();  test_score();
-                                           test_scan(); }
+                                           test_scan(); test_tlv();
+                                           test_mem(); test_arbitrate();
+                                           test_redact(); }
     else { usage(); return EX_USAGE; }
 
     fprintf(stderr, "\n%u checks, %u failed\n", g_checks, g_failed);
+    gsk_redact_wipe();
     return g_failed ? EX_FAILED : EX_OK;
 }

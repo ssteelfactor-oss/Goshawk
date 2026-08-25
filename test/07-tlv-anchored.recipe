@@ -1,0 +1,22 @@
+# Anchored search. The same PAN is planted twice: once framed by an
+# EMV tag 5A with a length, once bare. Only the framed one is a hit.
+#
+# The blind BCD sweep finds both, along with thousands of things that
+# are not cards -- 30,000 on a 112 KB binary. Requiring a known tag
+# and a plausible length costs two extra byte reads and drops the
+# expected false-positive count below one in a million. Five orders
+# of magnitude, which is why anchoring is the answer to BCD and a
+# better filter never was.
+name    tlv anchored pan in a binary
+filler  bytes 8192 20260816
+insert  0x0400 tlv5a 4012888888881881
+insert  0x0900 bcd   4012888888881881
+
+# Only the framed one. If this ever becomes 2, the anchor stopped
+# anchoring.
+maxhits tlv5a 1
+
+# The offset is the value, not the tag: insert plants 5A at 0x0400
+# and the two frame bytes push the PAN to 0x0402. A hit locates the
+# data, never the structure that announced it.
+expect  0x0402 tlv5a 16 visa 60

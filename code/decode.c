@@ -24,6 +24,8 @@ const char *gsk_strerror(gsk_status s)
     switch (s) {
     case GSK_OK:              return "ok";
     case GSK_E_INVALID_ARG:   return "invalid argument";
+    case GSK_E_ACCESS:        return "access refused";
+    case GSK_E_UNSUPPORTED:   return "not supported here";
     case GSK_E_NOT_CANDIDATE: return "not a candidate";
     case GSK_E_MALFORMED:     return "malformed for encoding";
     default:                  return "unknown";
@@ -40,6 +42,17 @@ const char *gsk_encoding_name(gsk_encoding e)
     case GSK_ENC_BCD:       return "bcd";
     case GSK_ENC_EBCDIC:    return "ebcdic";
     default:                return "unknown";
+    }
+}
+
+const char *gsk_region_name(uint8_t r)
+{
+    switch ((gsk_region)r) {
+    case GSK_REGION_PRIVATE: return "private";
+    case GSK_REGION_IMAGE:   return "image";
+    case GSK_REGION_MAPPED:  return "mapped";
+    case GSK_REGION_UNKNOWN:
+    default:                 return "-";
     }
 }
 

@@ -44,6 +44,19 @@ set GUARD=0
 for /f "delims=" %%f in ('git diff --cached --name-only') do call :check_one "%%f"
 if not "%GUARD%"=="0" goto :guardfail
 
+rem  And the check that matters more, because the filename guard
+rem  cannot see it: a card number written into a source file. That is
+rem  how three live cards reached a public repository -- not as a
+rem  corpus file, but as digits in a test and as a hex byte array
+rem  that no search for digits would ever find.
+rem
+rem  CI runs the same check, but only after a push. By then the leak
+rem  has happened.
+if not exist "%~dp0test\check-numbers.ps1" goto :nocheck
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0test\check-numbers.ps1"
+if errorlevel 1 goto :numberfail
+:nocheck
+
 rem  --quiet returns 0 when nothing is staged, so this skips the
 rem  commit but still falls through to the push below.
 git diff --cached --quiet && goto :sync
@@ -52,14 +65,17 @@ git commit -m "%MSG%"
 if errorlevel 1 goto :commitfail
 
 :sync
-rem  On the very first push the remote branch does not exist yet, so
-rem  there is nothing to rebase onto. Skip the pull in that case
-rem  rather than reporting a conflict that is not there.
+rem  On the very first push the branch does not exist on the remote,
+rem  so there is nothing to rebase onto and pull fails with a message
+rem  about a ref that was not fetched. That is not a conflict, and
+rem  reporting it as one sends you looking in the wrong place.
 git ls-remote --exit-code --heads origin HEAD >nul 2>&1
 if errorlevel 1 goto :push
+
 git pull --rebase
 if errorlevel 1 goto :rebasefail
 
+:push
 git push -u origin HEAD
 if errorlevel 1 goto :pushfail
 
@@ -76,6 +92,16 @@ if errorlevel 1 goto :eof
 echo [!] refusing to push local corpus file: %~1
 set GUARD=1
 goto :eof
+
+rem ------------------------------------------------------------------
+:numberfail
+echo.
+echo [!] STOPPED - an unlisted card number is in the sources.
+echo.
+echo     Nothing was committed and nothing was pushed.
+echo     See the numbers listed above and test\allowed-numbers.txt.
+pause
+exit /b 1
 
 rem ------------------------------------------------------------------
 :guardfail

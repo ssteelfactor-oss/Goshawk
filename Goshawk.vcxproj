@@ -27,8 +27,12 @@
     <ClCompile Include="code\decode.c" />
     <ClCompile Include="code\luhn.c" />
     <ClCompile Include="code\main.c" />
+    <ClCompile Include="code\mem.c" />
+    <ClCompile Include="code\ndjson.c" />
+    <ClCompile Include="code\redact.c" />
     <ClCompile Include="code\scan_naive.c" />
     <ClCompile Include="code\score.c" />
+    <ClCompile Include="code\tlv.c" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>

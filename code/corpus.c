@@ -100,13 +100,45 @@ static void fill_buffer(uint8_t *buf, size_t len, filler_kind k, uint32_t seed)
 /*  planting a number                                                  */
 /* ------------------------------------------------------------------ */
 
+/*  A pseudo-encoding for recipes: plants a complete BER-TLV frame
+ *  rather than a bare value. Not a gsk_encoding because nothing
+ *  decodes "tlv" -- the frame is what tlv.c looks for, and what it
+ *  hands to the BCD decoder is the value inside.               */
+#define ENC_TLV5A ((gsk_encoding)0x4000)
+
+
 /*  Returns bytes written, or 0 if the number does not fit or the
  *  encoding is unsupported for planting.                           */
+/*  ENC_TLV5A sits outside gsk_encoding on purpose, so it is handled
+ *  before the switch rather than inside it: a case label for a value
+ *  the enum does not contain is a warning, and warnings are errors
+ *  here.                                                          */
+static size_t plant_tlv5a(uint8_t *buf, size_t len, size_t off,
+                          const uint8_t *d, uint8_t n)
+{
+    size_t need = 2u + ((size_t)n + 1u) / 2u;
+    size_t i, w = 0;
+
+    if (off < 1u || off + need + 1u > len) return 0;
+
+    buf[off - 1u] = 0xFFu;
+    buf[off + w++] = 0x5Au;                              /* tag        */
+    buf[off + w++] = (uint8_t)(((size_t)n + 1u) / 2u);   /* length     */
+    for (i = 0; i < n; i += 2u) {
+        uint8_t lo = (i + 1u < n) ? d[i + 1u] : 0x0Fu;
+        buf[off + w++] = (uint8_t)((d[i] << 4) | lo);
+    }
+    buf[off + w] = 0xFFu;
+    return w;
+}
+
 static size_t plant(uint8_t *buf, size_t len, size_t off,
                     gsk_encoding enc, const uint8_t *d, uint8_t n)
 {
     size_t  need, i, w = 0;
     uint8_t guard = (enc == GSK_ENC_BCD) ? 0xFFu : (uint8_t)'*';
+
+    if (enc == ENC_TLV5A) return plant_tlv5a(buf, len, off, d, n);
 
     switch (enc) {
     case GSK_ENC_ASCII:
@@ -200,6 +232,8 @@ static gsk_encoding enc_from_name(const char *s)
     };
     size_t i;
 
+    if (strcmp(s, "tlv5a") == 0) return ENC_TLV5A;
+
     for (i = 0; i < sizeof all / sizeof all[0]; i++)
         if (strcmp(s, gsk_encoding_name(all[i])) == 0) return all[i];
     return (gsk_encoding)0;
@@ -233,6 +267,11 @@ static uint8_t digits_from(const char *s, uint8_t *out)
 /*  collecting hits                                                    */
 /* ------------------------------------------------------------------ */
 
+/*  A hit is "tlv" when a tag framed it, whatever byte encoding the
+ *  value used. Recipes name that separately so an expectation can
+ *  say "anchored", not merely "bcd".                            */
+static int hit_is_tlv(const gsk_hit *hit) { return hit->tag != 0; }
+
 static void corpus_cb(const gsk_hit *hit, void *ctx)
 {
     recipe          *r = (recipe *)ctx;
@@ -240,8 +279,13 @@ static void corpus_cb(const gsk_hit *hit, void *ctx)
     gsk_bin_result   bin = { 0 };
     size_t           i = 0;
 
-    for (i = 0; i < r->ncap; i++)
-        if (r->cap[i].enc == hit->enc) r->cap[i].seen++;
+    for (i = 0; i < r->ncap; i++) {
+        if (r->cap[i].enc == ENC_TLV5A) {
+            if (hit_is_tlv(hit)) r->cap[i].seen++;
+        } else if (r->cap[i].enc == hit->enc && !hit_is_tlv(hit)) {
+            r->cap[i].seen++;
+        }
+    }
 
     if (gsk_score(hit, &sc) != GSK_OK) return;
     if (gsk_bin_lookup(hit->d, hit->n, &bin) != GSK_OK) return;
@@ -251,7 +295,11 @@ static void corpus_cb(const gsk_hit *hit, void *ctx)
 
         if (e->seen)                       continue;
         if (e->offset != hit->offset)      continue;
-        if (e->enc    != hit->enc)         continue;
+        if (e->enc == ENC_TLV5A) {
+            if (!hit_is_tlv(hit)) continue;
+        } else if (e->enc != hit->enc || hit_is_tlv(hit)) {
+            continue;
+        }
         if (e->n      != hit->n)           continue;
         if (!e->any_brand && e->brand != bin.brand) continue;
         if (sc.score < e->min_score)       continue;
@@ -416,10 +464,17 @@ gsk_status gsk_corpus_run(const char *path, int verbose,
     }
     if (r.mask == 0) r.mask = GSK_ENC_ALL;
 
-    st = gsk_scan_naive(r.buf, r.len, r.mask, corpus_cb, &r);
-    if (st != GSK_OK) {
-        recipe_free(&r);
-        return st;
+    /*  A recipe that mentions tlv gets both scanners over the same
+     *  bytes: that is the only way an expectation can say the anchor
+     *  found one thing where the sweep found many.              */
+    if (r.mask & (unsigned)ENC_TLV5A) {
+        st = gsk_tlv_scan(r.buf, r.len, corpus_cb, &r);
+        if (st != GSK_OK) { recipe_free(&r); return st; }
+    }
+    if (r.mask & GSK_ENC_ALL) {
+        st = gsk_scan_naive(r.buf, r.len, r.mask & GSK_ENC_ALL,
+                            corpus_cb, &r);
+        if (st != GSK_OK) { recipe_free(&r); return st; }
     }
 
     for (i = 0; i < r.nexp; i++) {
@@ -430,14 +485,17 @@ gsk_status gsk_corpus_run(const char *path, int verbose,
             if (verbose)
                 printf("  ok    %s: 0x%08llx %s n=%u\n", r.name,
                        (unsigned long long)e->offset,
-                       gsk_encoding_name(e->enc), (unsigned)e->n);
+                       e->enc == ENC_TLV5A ? "tlv5a"
+                                           : gsk_encoding_name(e->enc),
+                       (unsigned)e->n);
             continue;
         }
         stats->failed++;
         local_fail++;
         printf("  FAIL  %s: expected 0x%08llx %s n=%u %s score>=%d, "
                "not found\n", r.name, (unsigned long long)e->offset,
-               gsk_encoding_name(e->enc), (unsigned)e->n,
+               e->enc == ENC_TLV5A ? "tlv5a" : gsk_encoding_name(e->enc),
+               (unsigned)e->n,
                e->any_brand ? "any" : gsk_brand_name(e->brand),
                e->min_score);
     }
@@ -449,13 +507,16 @@ gsk_status gsk_corpus_run(const char *path, int verbose,
         if (c->seen <= c->ceiling) {
             if (verbose)
                 printf("  ok    %s: %s %u hits, ceiling %u\n", r.name,
-                       gsk_encoding_name(c->enc), c->seen, c->ceiling);
+                       c->enc == ENC_TLV5A ? "tlv5a"
+                                           : gsk_encoding_name(c->enc),
+                       c->seen, c->ceiling);
             continue;
         }
         stats->failed++;
         local_fail++;
         printf("  FAIL  %s: %s produced %u hits, ceiling %u\n", r.name,
-               gsk_encoding_name(c->enc), c->seen, c->ceiling);
+               c->enc == ENC_TLV5A ? "tlv5a" : gsk_encoding_name(c->enc),
+               c->seen, c->ceiling);
     }
 
     if (local_fail == 0)

@@ -13,6 +13,7 @@ rem    build.bat analyze    MSVC static analysis
 rem    build.bat clang      clang-cl: ASan + UBSan
 rem    build.bat all        release, asan, analyze in sequence
 rem    build.bat corpus     build, then run every test\*.recipe
+rem    build.bat target     build the test target for --scan-pid
 rem    build.bat clean      remove the build directory
 rem
 rem  Parenthesised if(...) blocks are deliberately avoided: inside
@@ -30,7 +31,7 @@ cd /d "%~dp0"
 rem  Absolute paths: pushd descends to different depths (build vs
 rem  build\asan), so relative paths would depend on it.
 rem  Each file is quoted in case the project path contains spaces.
-set SRC="%~dp0code\main.c" "%~dp0code\luhn.c" "%~dp0code\decode.c" "%~dp0code\scan_naive.c" "%~dp0code\bin.c" "%~dp0code\score.c" "%~dp0code\corpus.c"
+set SRC="%~dp0code\main.c" "%~dp0code\luhn.c" "%~dp0code\decode.c" "%~dp0code\scan_naive.c" "%~dp0code\bin.c" "%~dp0code\score.c" "%~dp0code\corpus.c" "%~dp0code\tlv.c" "%~dp0code\mem.c" "%~dp0code\redact.c" "%~dp0code\ndjson.c"
 
 rem  No trailing backslash: in "%~dp0include\" the compiler would
 rem  read \" as an escaped quote and glue the arguments together.
@@ -48,6 +49,7 @@ set MODE=%~1
 if "%MODE%"=="" set MODE=release
 
 if /i "%MODE%"=="clean" goto :clean
+if /i "%MODE%"=="target" goto :target
 
 rem  Architecture is checked before building: a silent x86 build that
 rem  only fails at the clang link stage is the worst outcome, since
@@ -178,6 +180,22 @@ echo === all modes passed ===
 goto :done
 
 rem ------------------------------------------------------------------
+:target
+rem  A target process for --scan-pid. Separate from the main binary
+rem  because it is not part of the tool: it exists so the scanner has
+rem  something whose right answer is known before the scan runs.
+echo [target] test\target.c
+if not exist build mkdir build
+pushd build
+cl /nologo /std:c17 /W4 /utf-8 "%~dp0test\target.c" /Fe:target.exe
+if errorlevel 1 goto :failpop
+popd
+echo.
+echo Run build\target.exe, note the pid it prints, then in another
+echo window: build\goshawk.exe --scan-pid ^<pid^>
+goto :done
+
+rem ------------------------------------------------------------------
 :clean
 if exist build rmdir /s /q build
 echo [clean] build directory removed
@@ -198,7 +216,7 @@ exit /b 1
 
 :badmode
 echo unknown mode: %MODE%
-echo use: release ^| asan ^| analyze ^| clang ^| corpus ^| all ^| clean
+echo use: release ^| asan ^| analyze ^| clang ^| corpus ^| target ^| all ^| clean
 exit /b 64
 
 :failpop
