@@ -27,3 +27,5 @@ test/*.bin
 test/*.dmp
 test/*.txt
 *.dmp
+test/*.txt
+!test/allowed-numbers.txt

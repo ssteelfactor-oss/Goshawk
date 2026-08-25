@@ -1,0 +1,67 @@
+# Every card-like number allowed to exist in this repository.
+#
+# check-numbers.sh extracts every 13..19 digit run from every tracked
+# file, and also decodes hex byte arrays in the sources as packed BCD.
+# Anything not listed here fails the build.
+#
+# The rule this enforces was written in a comment months before it was
+# broken: a real PAN cannot be committed, because once in git history
+# it cannot be taken back out and the repository itself becomes
+# cardholder data. It was broken anyway -- three live cards reached a
+# public repository through test functions added by hand. A rule that
+# depends on remembering it is not a rule.
+#
+# To add a number: it must come from a range a card scheme publishes
+# for testing, or be constructed with a computed check digit. Say
+# which, on the line above it. Never paste a number off a card.
+
+# ---- Published by the card schemes for testing --------------------
+4111111111111111        # Visa
+4012888888881881        # Visa
+5555555555554444        # Mastercard
+5105105105105100        # Mastercard
+378282246310005         # American Express
+371449635398431         # American Express
+6011111111111117        # Discover
+3530111333300000        # JCB
+30569309025904          # Diners Club, 14 digits
+
+# ---- Deliberately invalid, for negative tests ---------------------
+4111111111111112        # check digit broken
+4111111111111121        # adjacent transposition
+5555555555554443        # check digit broken
+378282246310006         # check digit broken
+
+# ---- Prefixes and truncations of the above ------------------------
+4111111111111           # 13 digits
+41111111111111          # 14 digits
+411111111111111         # 15 digits
+5555555555554           # 13 digits, length-rejection test
+
+# ---- Constructed: valid check digit, never issued -----------------
+# Bodies are ascending digits so they read as obviously synthetic.
+5321987654321099        # Mastercard range, score comparisons
+5614123456789012        # Uzcard range inside the Maestro block
+56141234567890          # its 14-digit prefix, length-rejection test
+8600123456789012        # Uzcard range
+5612345678901234        # Maestro range
+2198765432109           # unassigned 2-series prefix, must not classify
+
+# ---- Range boundaries, for BIN table tests ------------------------
+2221000000000009        # Mastercard 2-series, low edge
+2720999999999999        # Mastercard 2-series, high edge
+343434343434343         # Amex 34
+6200000000000000        # UnionPay 62
+2200000000000000        # Mir, low edge
+2204000000000000        # Mir, high edge
+8600000000000000        # Uzcard
+9860000000000000        # Humo
+
+# ---- Not card numbers at all --------------------------------------
+7465646279746573        # "tedbytes" -- a SipHash initialisation constant.
+                        # The four constants spell "somepseudorandomly-
+                        # generatedbytes"; this quarter happens to be
+                        # sixteen decimal digits that pass Luhn. A
+                        # reminder that one random number in ten does.
+1234567890123456789     # 19-digit run, truncation test
+9999411111111111111     # digits either side of a PAN, scanner test
